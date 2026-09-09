@@ -18,7 +18,7 @@ private enum PlaybackStateValue: String {
 @objc(NativeAudio)
 // swiftlint:disable:next type_body_length
 public class NativeAudio: CAPPlugin, AVAudioPlayerDelegate, CAPBridgedPlugin {
-    private let pluginVersion: String = "8.4.16"
+    private let pluginVersion: String = "8.4.25"
     public let identifier = "NativeAudio"
     public let jsName = "NativeAudio"
     public let pluginMethods: [CAPPluginMethod] = [
@@ -1562,6 +1562,17 @@ public class NativeAudio: CAPPlugin, AVAudioPlayerDelegate, CAPBridgedPlugin {
                     block()
                 }
             }
+        }
+    }
+
+    /// Async barrier write — serializes shared-state mutations onto the audio queue
+    /// WITHOUT blocking the calling thread. Runs inline when already on the queue
+    /// to preserve ordering.
+    internal func executeOnAudioQueueAsync(_ block: @escaping () -> Void) {
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            block()
+        } else {
+            audioQueue.async(flags: .barrier, execute: block)
         }
     }
 
