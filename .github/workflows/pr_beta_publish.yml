@@ -155,7 +155,7 @@ jobs:
             });
 
       - name: Check out PR head
-        uses: actions/checkout@v6.1.0
+        uses: actions/checkout@v7.0.1
         with:
           ref: ${{ steps.pr.outputs.head_sha }}
           fetch-depth: 0
@@ -196,9 +196,9 @@ jobs:
         run: bun run build
 
       - name: Setup Node.js for npm publish
-        uses: actions/setup-node@v6.5.0
+        uses: actions/setup-node@v7.1.0
         with:
-          node-version: 24.x
+          node-version: 26.x
           registry-url: 'https://registry.npmjs.org'
 
       - name: Install npm CLI for staged publishing

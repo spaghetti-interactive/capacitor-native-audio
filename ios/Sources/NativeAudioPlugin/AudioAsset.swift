@@ -26,7 +26,6 @@ public class AudioAsset: NSObject, AVAudioPlayerDelegate {
         return scheme == "http" || scheme == "https"
     }
 
-
     init(owner: NativeAudio, withAssetId assetId: String, withPath path: String, withChannels channels: Int?, withVolume volume: Float?) {
         self.owner = owner
         self.assetId = assetId
@@ -343,6 +342,10 @@ public class AudioAsset: NSObject, AVAudioPlayerDelegate {
                 }
             }
         }
+    }
+
+    func getPlaybackRate() -> Float {
+        return channels.first?.rate ?? Constant.DefaultRate
     }
 
     func setRate(rate: NSNumber) {

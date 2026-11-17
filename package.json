@@ -1,6 +1,6 @@
 {
   "name": "@capgo/capacitor-native-audio",
-  "version": "8.4.25",
+  "version": "8.5.4",
   "description": "A native plugin for native audio engine",
   "license": "MPL-2.0",
   "main": "dist/plugin.cjs.js",
@@ -10,6 +10,7 @@
   "files": [
     "android/src/main/",
     "android/build.gradle",
+    "android/consumer-rules.pro",
     "dist/",
     "ios/Sources",
     "ios/Tests",
@@ -37,14 +38,15 @@
   "scripts": {
     "capacitor:sync:after": "node scripts/configure-dependencies.js",
     "verify": "bun run verify:ios && bun run verify:android && bun run verify:web",
-    "verify:ios": "xcodebuild -scheme CapgoCapacitorNativeAudio -destination generic/platform=iOS",
+    "verify:ios": "bash scripts/verify-ios-spm.sh",
     "verify:android": "cd android && ./gradlew clean build test && cd ..",
-    "verify:web": "bun run build",
-    "test": "bun run test:ios",
+    "verify:web": "bun run build && bun run test:web",
+    "test": "bun run test:web && bun run test:ios",
+    "test:web": "vitest run",
     "test:ios": "cd ios && xcodebuild test -workspace Plugin.xcworkspace -scheme Plugin -destination 'platform=iOS Simulator,name=iPhone 16' && cd ..",
-    "lint": "bun run eslint && bun run prettier -- --check && bun run swiftlint -- lint",
-    "fmt": "bun run eslint -- --fix && bun run prettier -- --write && bun run swiftlint -- --fix --format",
-    "eslint": "eslint . --ext .ts",
+    "lint": "bun run eslint && bun run prettier -- --check && bun run swiftlint -- lint ios Package.swift",
+    "fmt": "bun run eslint -- --fix && bun run prettier -- --write && bun run swiftlint -- --fix --format ios Package.swift",
+    "eslint": "eslint .",
     "prettier": "prettier-pretty-check \"**/*.{css,html,ts,js,java}\" --plugin=prettier-plugin-java",
     "swiftlint": "node-swiftlint",
     "docgen": "docgen --api NativeAudio --output-readme README.md --output-json dist/docs.json",
@@ -52,7 +54,7 @@
     "build:scripts": "tsc -p scripts/tsconfig.json",
     "clean": "rimraf ./dist",
     "watch": "tsc --watch",
-    "prepare": "npm run build",
+    "prepare": "bun run build",
     "example:install": "cd example-app && bun install",
     "example:build": "cd example-app && bun run build",
     "example:sync:android": "cd example-app && bun run sync:android",
@@ -61,6 +63,7 @@
     "test:e2e:ios": "maestro test .maestro/ios/basic-features.yaml",
     "prepublishOnly": "bun run build",
     "check:wiring": "node scripts/check-capacitor-plugin-wiring.mjs",
+    "check:cap9-deprecated": "node scripts/check-cap9-deprecated.mjs",
     "changelog:ai": "node scripts/generate-ai-changelog.mjs"
   },
   "devDependencies": {
@@ -69,19 +72,20 @@
     "@capacitor/core": "^8.0.0",
     "@capacitor/docgen": "^0.3.1",
     "@capacitor/ios": "^8.0.0",
-    "@ionic/eslint-config": "^0.4.0",
+    "@ionic/eslint-config": "^0.5.0",
     "@ionic/prettier-config": "^4.0.0",
     "@ionic/swiftlint-config": "^2.0.0",
-    "@types/node": "^24.10.1",
-    "eslint": "^8.57.1",
-    "eslint-plugin-import": "^2.31.0",
+    "@types/node": "^26.0.0",
+    "eslint": "^10.0.0",
     "husky": "^9.1.7",
     "prettier": "^3.6.2",
     "prettier-plugin-java": "^2.7.7",
     "rimraf": "^6.1.0",
     "rollup": "^4.53.2",
     "swiftlint": "^2.0.0",
-    "typescript": "^5.9.3",
+    "typescript": "^6.0.3",
+    "vitest": "^3.2.4",
+    "happy-dom": "^20.8.9",
     "prettier-pretty-check": "^0.2.0"
   },
   "peerDependencies": {
@@ -89,9 +93,6 @@
   },
   "prettier": "@ionic/prettier-config",
   "swiftlint": "@ionic/swiftlint-config",
-  "eslintConfig": {
-    "extends": "@ionic/eslint-config/recommended"
-  },
   "capacitor": {
     "ios": {
       "src": "ios"
