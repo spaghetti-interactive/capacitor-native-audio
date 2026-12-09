@@ -23,7 +23,8 @@
     "ios/Tests",
     "Package.swift",
     "CapgoCapacitorNativeAudio.podspec",
-    "scripts/configure-dependencies.mjs"
+    "scripts/configure-dependencies.mjs",
+    "scripts/prepare-git.mjs"
   ],
   "author": "Martin Donadieu",
   "repository": {
@@ -63,7 +64,7 @@
     "build:scripts": "tsc -p scripts/tsconfig.json",
     "clean": "rimraf ./dist",
     "watch": "tsc --watch",
-    "prepare": "bun run build",
+    "prepare": "bun scripts/prepare-git.mjs",
     "example:install": "cd example-app && bun install",
     "example:build": "cd example-app && bun run build",
     "example:sync:android": "cd example-app && bun run sync:android",

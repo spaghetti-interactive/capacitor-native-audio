@@ -11,9 +11,11 @@ The `deploy` branch includes upstream 8.6.2 together with the fork's Android ANR
 Install this fork from the `deploy` branch:
 
 ```bash
-bun add 'git+https://github.com/spaghetti-interactive/capacitor-native-audio.git#deploy'
+bun add --trust 'git+https://github.com/spaghetti-interactive/capacitor-native-audio.git#deploy'
 bunx cap sync
 ```
+
+`--trust` enables this fork's `prepare` hook. For Git installations, the hook installs the locked build dependencies when needed and builds the ESM files and native sync script. Bun does not install a Git dependency's development dependencies automatically. See [Bun Git dependencies](https://bun.com/docs/pm/cli/add#git-dependencies).
 
 <a href="https://capgo.app/?ref=plugin_native_audio"><img src="https://capgo.app/readme-banner.svg?repo=Cap-go/capacitor-native-audio" alt="Capgo - Build Capacitor apps with AI, ship updates instantly" /></a>
 
