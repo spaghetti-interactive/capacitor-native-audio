@@ -50,7 +50,7 @@
     "verify:web": "bun run build && bun run test:web && bun run check:esm-package",
     "test": "bun run test:web && bun run test:ios",
     "test:web": "vitest run",
-    "test:ios": "cd ios && xcodebuild test -workspace Plugin.xcworkspace -scheme Plugin -destination 'platform=iOS Simulator,name=iPhone 16' && cd ..",
+    "test:ios": "bun run verify:ios",
     "lint": "bun run eslint && bun run prettier -- --check && bun run swiftlint -- lint ios Package.swift",
     "fmt": "bun run eslint -- --fix && bun run prettier -- --write && bun run swiftlint -- --fix --format ios Package.swift",
     "eslint": "eslint .",

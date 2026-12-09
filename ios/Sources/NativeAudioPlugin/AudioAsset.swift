@@ -26,6 +26,13 @@ public class AudioAsset: NSObject, AVAudioPlayerDelegate {
         return scheme == "http" || scheme == "https"
     }
 
+    private static func localFileURL(_ path: String) -> URL {
+        if let url = URL(string: path), url.isFileURL {
+            return url
+        }
+        return URL(fileURLWithPath: path)
+    }
+
     init(owner: NativeAudio, withAssetId assetId: String, withPath path: String, withChannels channels: Int?, withVolume volume: Float?) {
         self.owner = owner
         self.assetId = assetId
@@ -34,12 +41,7 @@ public class AudioAsset: NSObject, AVAudioPlayerDelegate {
 
         super.init()
 
-        guard let encodedPath = path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
-            logger.error("Failed to encode path: %@", String(describing: path))
-            return
-        }
-
-        let pathUrl = URL(string: encodedPath) ?? URL(fileURLWithPath: encodedPath)
+        let pathUrl = Self.localFileURL(path)
         let channelCount = min(max(channels ?? 1, 1), Constant.MaxChannels)
 
         let setupBlock = { [weak self] in
@@ -77,12 +79,7 @@ public class AudioAsset: NSObject, AVAudioPlayerDelegate {
         self.initialVolume = min(max(volume ?? Constant.DefaultVolume, Constant.MinVolume), Constant.MaxVolume)
         super.init()
 
-        guard let encodedPath = path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
-            logger.error("Failed to encode path: %@", String(describing: path))
-            return
-        }
-
-        let pathUrl = URL(string: encodedPath) ?? URL(fileURLWithPath: encodedPath)
+        let pathUrl = Self.localFileURL(path)
         let channelCount = min(max(channels ?? 1, 1), Constant.MaxChannels)
         let setupBlock = { [weak self] in
             guard let self else { return }

@@ -14,9 +14,12 @@ if [[ -z "${UDID}" ]]; then
   exit 1
 fi
 
-echo "Running NativeAudioPluginTests on iOS Simulator ${UDID}"
+echo "Running all NativeAudioPluginTests on iOS Simulator ${UDID}"
 
 xcodebuild test \
   -scheme CapgoCapacitorNativeAudio \
   -destination "platform=iOS Simulator,id=${UDID}" \
-  -only-testing:NativeAudioPluginTests/QueueSnapshotRoutingTests
+  -parallel-testing-enabled NO \
+  -test-timeouts-enabled YES \
+  -default-test-execution-time-allowance 20 \
+  -maximum-test-execution-time-allowance 30

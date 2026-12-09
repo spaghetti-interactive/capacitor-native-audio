@@ -1,647 +1,395 @@
-import XCTest
-import Capacitor
 import AVFoundation
+import Capacitor
+import XCTest
 @testable import NativeAudioPlugin
 
-// swiftlint:disable file_length
-class PluginTests: XCTestCase {
+final class PluginTests: XCTestCase {
 
-    var plugin = NativeAudio()
-    var tempFileURL = URL(fileURLWithPath: NSTemporaryDirectory().appending("testAudio.wav"))
-    var testAssetId = "testAssetId"
-    var testRemoteAssetId = "testRemoteAssetId"
+    private var plugin = NativeAudio()
+    private let fixtureDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    private var tempFileURL: URL { fixtureDirectory.appendingPathComponent("audio.wav") }
+    private let testAssetId = "testAssetId"
+    private let testRemoteAssetId = "testRemoteAssetId"
 
-    override func setUp() {
-        super.setUp()
+    override func setUpWithError() throws {
+        try super.setUpWithError()
         plugin = NativeAudio()
         plugin.isRunningTests = true
+        plugin.bindAudioQueueForUnitTests()
 
-        // Create a temporary audio file for testing
-        let audioFilePath = NSTemporaryDirectory().appending("testAudio.wav")
-        tempFileURL = URL(fileURLWithPath: audioFilePath)
-
-        // Create a simple test audio file if needed
-        if !FileManager.default.fileExists(atPath: audioFilePath) {
-            createTestAudioFile(at: audioFilePath)
-        }
+        try FileManager.default.createDirectory(at: fixtureDirectory, withIntermediateDirectories: true)
+        try createTestAudioFile(at: tempFileURL)
     }
 
-    override func tearDown() {
-        // Clean up any audio assets
-        plugin.executeOnAudioQueue {
-            if let asset = self.plugin.audioList[self.testAssetId] as? AudioAsset {
+    override func tearDownWithError() throws {
+        plugin.audioQueue.sync(flags: .barrier) {
+            for case let asset as AudioAsset in plugin.audioList.values {
+                asset.onComplete = nil
                 asset.unload()
             }
-            if let asset = self.plugin.audioList[self.testRemoteAssetId] as? RemoteAudioAsset {
-                asset.unload()
+            plugin.audioList.removeAll()
+            plugin.playOnceAssets.removeAll()
+            plugin.notificationMetadataMap.removeAll()
+        }
+        // Drain callbacks queued by unload before removing files or starting another test.
+        plugin.audioQueue.sync(flags: .barrier) {}
+        if FileManager.default.fileExists(atPath: fixtureDirectory.path) {
+            try FileManager.default.removeItem(at: fixtureDirectory)
+        }
+        try super.tearDownWithError()
+    }
+
+    private func createTestAudioFile(at url: URL) throws {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 8_000, channels: 1))
+        let frameCount: AVAudioFrameCount = 80_000
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount))
+        buffer.frameLength = frameCount
+        let samples = try XCTUnwrap(buffer.floatChannelData?.pointee)
+        samples.initialize(repeating: 0, count: Int(frameCount))
+
+        let file = try AVAudioFile(forWriting: url, settings: [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 8_000,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false
+        ])
+        try file.write(from: buffer)
+    }
+
+    private func makeAsset(volume: Float = 1) -> AudioAsset {
+        plugin.audioQueue.sync(flags: .barrier) {
+            let asset = AudioAsset(
+                owner: plugin,
+                withAssetId: testAssetId,
+                withPath: tempFileURL.path,
+                withChannels: 1,
+                withVolume: volume
+            )
+            plugin.audioList[testAssetId] = asset
+            return asset
+        }
+    }
+
+    private func makeRemoteAsset() -> RemoteAudioAsset {
+        plugin.audioQueue.sync(flags: .barrier) {
+            // Exercise AVPlayer with the local WAV fixture so tests do not depend on a public server.
+            let asset = RemoteAudioAsset(
+                owner: plugin,
+                withAssetId: testRemoteAssetId,
+                withPath: tempFileURL.absoluteString,
+                withChannels: 1,
+                withVolume: 0.6,
+                withHeaders: nil
+            )
+            plugin.audioList[testRemoteAssetId] = asset
+            return asset
+        }
+    }
+
+    private func invoke(
+        _ methodName: String,
+        options: [String: Any],
+        perform: (CAPPluginCall) -> Void
+    ) throws -> PluginCallResultData {
+        let completed = expectation(description: "\(methodName) callback")
+        var response: PluginCallResultData?
+        var failureMessage: String?
+        // Match the bridge conversion, including nested notification metadata.
+        let bridgedOptions = try XCTUnwrap(JSTypes.coerceDictionaryToJSObject(options))
+        let call = try XCTUnwrap(CAPPluginCall(
+            callbackId: UUID().uuidString,
+            methodName: methodName,
+            options: bridgedOptions,
+            success: { result, _ in
+                response = result?.data ?? [:]
+                completed.fulfill()
+            },
+            error: { error in
+                failureMessage = error?.message ?? "Plugin rejected the call"
+                completed.fulfill()
             }
-            self.plugin.audioList.removeAll()
+        ))
+        perform(call)
+        wait(for: [completed], timeout: 5)
+        if let failureMessage {
+            throw NSError(domain: "PluginTests.PluginCall", code: 1, userInfo: [NSLocalizedDescriptionKey: failureMessage])
         }
-
-        // Try to delete the temporary file
-        try? FileManager.default.removeItem(at: tempFileURL)
-
-        super.tearDown()
+        return try XCTUnwrap(response)
     }
 
-    // Helper method to create a simple test audio file
-    private func createTestAudioFile(at path: String) {
-        // This is a placeholder for a real implementation
-        // In a real scenario, you would create a small audio file for testing
-        // For now, we'll just create an empty file
-        FileManager.default.createFile(atPath: path, contents: Data(), attributes: nil)
+    private func playOnce(options: [String: Any] = [:]) throws -> String {
+        var mergedOptions: [String: Any] = [
+            "assetPath": tempFileURL.absoluteString,
+            "isUrl": true,
+            "autoPlay": false
+        ]
+        mergedOptions.merge(options) { _, value in value }
+        let response = try invoke("playOnce", options: mergedOptions, perform: plugin.playOnce)
+        return try XCTUnwrap(response["assetId"] as? String)
     }
 
-    private func makeCall(callbackId: String, options: [String: Any], onErrorMessage: String) -> CAPPluginCall {
-        guard let call = CAPPluginCall(callbackId: callbackId, options: options, success: { _, _ in }, error: { _ in }) else {
-            XCTFail("Failed to create CAPPluginCall: \(onErrorMessage)")
-            fatalError("Failed to create CAPPluginCall")
+    private func finishPlayback(assetId: String) throws {
+        let asset = try XCTUnwrap(plugin.readOnAudioQueue { plugin.audioList[assetId] as? AudioAsset })
+        let player = try XCTUnwrap(plugin.readOnAudioQueue { asset.channels.first })
+        plugin.audioQueue.sync(flags: .barrier) {
+            asset.audioPlayerDidFinishPlaying(player, successfully: true)
         }
-        return call
+        plugin.audioQueue.sync(flags: .barrier) {}
     }
 
+    private func waitForAudioState(_ description: String, condition: @escaping () -> Bool) {
+        let predicate = NSPredicate { [self] _, _ in plugin.readOnAudioQueue(condition) }
+        let reachedState = XCTNSPredicateExpectation(predicate: predicate, object: nil)
+        reachedState.expectationDescription = description
+        wait(for: [reachedState], timeout: 5)
+    }
 }
 
 extension PluginTests {
 
     func testAudioAssetInitialization() {
-        let expectation = XCTestExpectation(description: "Initialize AudioAsset")
-
-        plugin.executeOnAudioQueue {
-            // Create an audio asset
-            let asset = AudioAsset(
-                owner: self.plugin,
-                withAssetId: self.testAssetId,
-                withPath: self.tempFileURL.path,
-                withChannels: 1,
-                withVolume: 0.5
-            )
-
-            // Add it to the plugin's audio list
-            self.plugin.audioList[self.testAssetId] = asset
-
-            // Verify initial values
-            XCTAssertEqual(asset.assetId, self.testAssetId)
+        let asset = makeAsset(volume: 0.5)
+        plugin.readOnAudioQueue {
+            XCTAssertEqual(asset.assetId, testAssetId)
             XCTAssertEqual(asset.initialVolume, 0.5)
-
-            expectation.fulfill()
+            XCTAssertEqual(asset.channels.count, 1)
+            XCTAssertEqual(asset.channels.first?.duration ?? 0, 10, accuracy: 0.01)
         }
-
-        wait(for: [expectation], timeout: 5.0)
     }
 
-    func testAudioAssetVolumeControl() {
-        let expectation = XCTestExpectation(description: "Test volume control")
-
-        plugin.executeOnAudioQueue {
-            // Create an audio asset
-            let asset = AudioAsset(
-                owner: self.plugin,
-                withAssetId: self.testAssetId,
-                withPath: self.tempFileURL.path,
-                withChannels: 1,
-                withVolume: 1.0
-            )
-
-            // Add it to the plugin's audio list
-            self.plugin.audioList[self.testAssetId] = asset
-
-            // Test setting volume
-            let testVolume: Float = 0.7
-            asset.setVolume(volume: NSNumber(value: testVolume), fadeDuration: 0)
-
-            // We can't directly check player.volume as it may take time to set
-            // So we'll just verify the method doesn't crash
-
-            expectation.fulfill()
+    func testAudioAssetVolumeControl() throws {
+        let asset = makeAsset()
+        let player = try XCTUnwrap(plugin.readOnAudioQueue { asset.channels.first })
+        plugin.audioQueue.sync(flags: .barrier) {
+            asset.setVolume(volume: 0.7, fadeDuration: 0)
+            XCTAssertEqual(player.volume, 0.7, accuracy: 0.001)
         }
+    }
 
-        wait(for: [expectation], timeout: 5.0)
+    func testAudioAssetLocalFileURLs() throws {
+        let fileURL = fixtureDirectory.appendingPathComponent("audio space #%.wav")
+        try FileManager.default.copyItem(at: tempFileURL, to: fileURL)
+        for path in [fileURL.path, fileURL.absoluteString] {
+            for legacyInitializer in [false, true] {
+                plugin.audioQueue.sync(flags: .barrier) {
+                    let asset: AudioAsset
+                    if legacyInitializer {
+                        asset = AudioAsset(
+                            owner: plugin, withAssetId: testAssetId, withPath: path,
+                            withChannels: 1, withVolume: 1, withFadeDelay: nil
+                        )
+                    } else {
+                        asset = AudioAsset(
+                            owner: plugin, withAssetId: testAssetId, withPath: path,
+                            withChannels: 1, withVolume: 1
+                        )
+                    }
+                    XCTAssertEqual(asset.channels.count, 1, path)
+                    XCTAssertEqual(asset.channels.first?.url?.isFileURL, true, path)
+                    XCTAssertEqual(asset.channels.first?.url?.standardizedFileURL, fileURL.standardizedFileURL, path)
+                    asset.unload()
+                }
+            }
+        }
     }
 
     func testRemoteAudioAssetInitialization() {
-        let expectation = XCTestExpectation(description: "Initialize RemoteAudioAsset")
-
-        // Use a publicly accessible test audio URL
-        let testURL = "https://file-examples.com/storage/fe5947fd2362a2f06a86851/2017/11/file_example_MP3_700KB.mp3"
-
-        plugin.executeOnAudioQueue {
-            // Create a remote audio asset
-            let asset = RemoteAudioAsset(
-                owner: self.plugin,
-                withAssetId: self.testRemoteAssetId,
-                withPath: testURL,
-                withChannels: 1,
-                withVolume: 0.6,
-                withHeaders: nil
-            )
-
-            // Add it to the plugin's audio list
-            self.plugin.audioList[self.testRemoteAssetId] = asset
-
-            // Verify initial values
-            XCTAssertEqual(asset.assetId, self.testRemoteAssetId)
+        let asset = makeRemoteAsset()
+        plugin.readOnAudioQueue {
+            XCTAssertEqual(asset.assetId, testRemoteAssetId)
             XCTAssertEqual(asset.initialVolume, 0.6)
-            XCTAssertNotNil(asset.asset, "AVURLAsset should be created")
-
-            expectation.fulfill()
+            XCTAssertEqual(asset.asset?.url, tempFileURL)
+            XCTAssertEqual(asset.players.count, 1)
         }
-
-        wait(for: [expectation], timeout: 5.0)
     }
 
-    func testPluginPreloadMethod() {
-        // Create a plugin call to test the preload method
-        let call = makeCall(callbackId: "test", options: [
+    func testPluginPreloadMethod() throws {
+        _ = try invoke("preload", options: [
             "assetId": testAssetId,
-            "assetPath": tempFileURL.path,
+            "assetPath": tempFileURL.absoluteString,
             "volume": 0.8,
-            "audioChannelNum": 2
-        ], onErrorMessage: "Preload call creation")
+            "channels": 2
+        ], perform: plugin.preload)
 
-        // Call the plugin method
-        plugin.preload(call)
-
-        // Verify the asset was loaded by checking if it exists in the audioList
-        plugin.executeOnAudioQueue {
-            XCTAssertNotNil(self.plugin.audioList[self.testAssetId])
-            if let asset = self.plugin.audioList[self.testAssetId] as? AudioAsset {
-                XCTAssertEqual(asset.assetId, self.testAssetId)
-                XCTAssertEqual(asset.initialVolume, 0.8)
-            } else {
-                XCTFail("Asset should be of type AudioAsset")
-            }
+        let asset = try XCTUnwrap(plugin.readOnAudioQueue { plugin.audioList[testAssetId] as? AudioAsset })
+        plugin.readOnAudioQueue {
+            XCTAssertEqual(asset.assetId, testAssetId)
+            XCTAssertEqual(asset.initialVolume, 0.8)
+            XCTAssertEqual(asset.channels.count, 2)
         }
     }
 
-    func testFadeEffects() {
-        let expectation = XCTestExpectation(description: "Test fade effects")
+    func testFadeEffects() throws {
+        let assetId = try playOnce(options: ["autoPlay": true])
+        let asset = try XCTUnwrap(plugin.readOnAudioQueue { plugin.audioList[assetId] as? AudioAsset })
+        let player = try XCTUnwrap(plugin.readOnAudioQueue { asset.channels.first })
 
-        plugin.executeOnAudioQueue {
-            // Create an audio asset
-            let asset = AudioAsset(
-                owner: self.plugin,
-                withAssetId: self.testAssetId,
-                withPath: self.tempFileURL.path,
-                withChannels: 1,
-                withVolume: 1.0
-            )
-
-            // Test fade functionality (just make sure it doesn't crash)
-            asset.playWithFade(time: 0)
-
-            // Wait a short time for fade to start
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                // Then test stop with fade
-                asset.stopWithFade()
-
-                // Wait for fade to complete
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    expectation.fulfill()
-                }
-            }
+        plugin.audioQueue.sync(flags: .barrier) {
+            asset.playWithFade(time: 0, volume: 0.8, fadeInDuration: 0.24)
         }
-
-        wait(for: [expectation], timeout: 5.0)
+        waitForAudioState("Fade-in reaches target volume") {
+            player.isPlaying && abs(player.volume - 0.8) < 0.01
+        }
+        plugin.audioQueue.sync(flags: .barrier) {
+            asset.stopWithFade(fadeOutDuration: 0.24)
+        }
+        waitForAudioState("Fade-out stops playback") {
+            !player.isPlaying && player.volume < 0.01 && asset.dispatchedCompleteMap[assetId] == true
+        }
     }
 
-    // Test the ClearCache functionality
-    func testClearCache() {
-        // This is mostly a method call test to ensure it doesn't crash
+    func testClearCache() throws {
+        let cache = try XCTUnwrap(FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first)
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        let audioFile = cache.appendingPathComponent("\(UUID().uuidString).wav")
+        let otherFile = cache.appendingPathComponent("\(UUID().uuidString).txt")
+        defer {
+            try? FileManager.default.removeItem(at: audioFile)
+            try? FileManager.default.removeItem(at: otherFile)
+        }
+        try Data([1]).write(to: audioFile)
+        try Data([2]).write(to: otherFile)
+
         RemoteAudioAsset.clearCache()
 
-        // We can't easily verify the cache was cleared without complex setup,
-        // but we can ensure the method completes without errors
-        XCTAssertTrue(true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: audioFile.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: otherFile.path))
     }
 
-    // Test notification observer pattern in RemoteAudioAsset
     func testNotificationObserverPattern() {
-        let expectation = XCTestExpectation(description: "Test notification observer")
-
-        // Use a publicly accessible test audio URL
-        let testURL = "https://file-examples.com/storage/fe5947fd2362a2f06a86851/2017/11/file_example_MP3_700KB.mp3"
-
-        plugin.executeOnAudioQueue {
-            // Create a remote audio asset
-            let asset = RemoteAudioAsset(
-                owner: self.plugin,
-                withAssetId: self.testRemoteAssetId,
-                withPath: testURL,
-                withChannels: 1,
-                withVolume: 0.6,
-                withHeaders: nil
-            )
-
-            // Add it to the plugin's audio list
-            self.plugin.audioList[self.testRemoteAssetId] = asset
-
-            // Verify initial values
-            XCTAssertEqual(asset.notificationObservers.count, 0, "Should start with zero notification observers")
-
-            // Test the resume method which sets up a notification observer
+        let asset = makeRemoteAsset()
+        plugin.audioQueue.sync(flags: .barrier) {
+            XCTAssertTrue(asset.notificationObservers.isEmpty)
             asset.resume()
-
-            // Check that a notification observer was added
-            XCTAssertGreaterThan(asset.notificationObservers.count, 0, "Should have added notification observers")
-
-            // Now test cleanup
+            XCTAssertEqual(asset.notificationObservers.count, 1)
             asset.cleanupNotificationObservers()
-            XCTAssertEqual(asset.notificationObservers.count, 0, "Should have removed all notification observers")
-
-            expectation.fulfill()
+            XCTAssertTrue(asset.notificationObservers.isEmpty)
         }
-
-        wait(for: [expectation], timeout: 5.0)
     }
 
-    // Test the fade timer functionality, which was a key part of our fixes
-    func testFadeTimerFunctionality() {
-        let expectation = XCTestExpectation(description: "Test fade timer")
-
-        plugin.executeOnAudioQueue {
-            // Create an audio asset
-            let asset = AudioAsset(
-                owner: self.plugin,
-                withAssetId: self.testAssetId,
-                withPath: self.tempFileURL.path,
-                withChannels: 1,
-                withVolume: 1.0
-            )
-
-            // Ensure the fade timer is nil initially
-            XCTAssertNil(asset.fadeTimer, "Fade timer should be nil initially")
-
-            // Access the private method using reflection
-            // (this is a test-only approach to access private methods)
-            let selector = NSSelectorFromString("startVolumeRamp:to:player:")
-            if asset.responds(to: selector) {
-                // Create a test mock for AVAudioPlayer
-                guard let player = asset.channels.first else {
-                    XCTFail("No audio player available")
-                    expectation.fulfill()
-                    return
-                }
-
-                // Set initial volume
-                player.volume = 1.0
-
-                // Invoke using performSelector - Note: perform only supports up to 2 'with:' parameters
-                // This test is disabled as the selector requires 3 parameters
-                // asset.perform(selector, with: NSNumber(value: 1.0), with: NSNumber(value: 0.0))
-
-                // Check that the fade timer was created
-                XCTAssertNotNil(asset.fadeTimer, "Fade timer should be created")
-
-                // Wait for fade to complete
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    // Fade should be complete, timer should be nil again
-                    XCTAssertNil(asset.fadeTimer, "Fade timer should be nil after completion")
-                    XCTAssertEqual(player.volume, 0.0, "Volume should be 0 after fade out")
-
-                    expectation.fulfill()
-                }
-            } else {
-                XCTFail("startVolumeRamp method not available")
-                expectation.fulfill()
-            }
+    func testFadeCancellation() throws {
+        let assetId = try playOnce(options: ["autoPlay": true])
+        let asset = try XCTUnwrap(plugin.readOnAudioQueue { plugin.audioList[assetId] as? AudioAsset })
+        let player = try XCTUnwrap(plugin.readOnAudioQueue { asset.channels.first })
+        let task = plugin.audioQueue.sync(flags: .barrier) { () -> DispatchWorkItem? in
+            asset.fadeOut(audio: player, fadeOutDuration: 0.24, toPause: true)
+            return asset.fadeTask
+        }
+        let fadeTask = try XCTUnwrap(task)
+        plugin.audioQueue.sync(flags: .barrier) {
+            asset.setVolume(volume: 0.6, fadeDuration: 0)
+            XCTAssertTrue(fadeTask.isCancelled)
+            XCTAssertNil(asset.fadeTask)
         }
 
-        wait(for: [expectation], timeout: 5.0)
+        let settled = expectation(description: "Cancelled fade cannot pause playback later")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
+            plugin.readOnAudioQueue {
+                XCTAssertTrue(player.isPlaying)
+                XCTAssertEqual(player.volume, 0.6, accuracy: 0.001)
+            }
+            settled.fulfill()
+        }
+        wait(for: [settled], timeout: 5)
     }
-
-    // MARK: - PlayOnce Tests
-
-    func testPlayOnceWithAutoPlay() {
-        let expectation = XCTestExpectation(description: "PlayOnce with auto-play")
-        var returnedAssetId: String?
-
-        let call = makeCall(callbackId: "test", options: [
-            "assetPath": tempFileURL.path,
-            "volume": 1.0,
-            "isUrl": true,
-            "autoPlay": true
-        ], onErrorMessage: "playOnce auto-play call")
-        _ = returnedAssetId
-
-        plugin.playOnce(call)
-
-        plugin.executeOnAudioQueue {
-
-            // Wait for async operations
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                // Verify asset was created and is in playOnceAssets
-                self.plugin.executeOnAudioQueue {
-                    let playOnceAssets = self.plugin.playOnceAssets
-                    XCTAssertTrue(playOnceAssets.count > 0, "Should have created a playOnce asset")
-
-                    // Verify the returned assetId matches an entry in playOnceAssets and audioList
-                    if let assetId = returnedAssetId {
-                        XCTAssertTrue(playOnceAssets.contains(assetId), "Returned assetId should be in playOnceAssets")
-                        XCTAssertNotNil(self.plugin.audioList[assetId], "Returned assetId should have corresponding AudioAsset")
-                    } else {
-                        XCTFail("Should have returned an assetId")
-                    }
-
-                    expectation.fulfill()
-                }
-            }
-        }
-
-        wait(for: [expectation], timeout: 3.0)
-    }
-
-    func testPlayOnceWithoutAutoPlay() {
-        let expectation = XCTestExpectation(description: "PlayOnce without auto-play")
-
-        let call = makeCall(callbackId: "test", options: [
-            "assetPath": tempFileURL.path,
-            "volume": 0.8,
-            "isUrl": true,
-            "autoPlay": false
-        ], onErrorMessage: "playOnce no-autoplay call")
-
-        plugin.playOnce(call)
-
-        plugin.executeOnAudioQueue {
-
-            // Wait for async operations
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                self.plugin.executeOnAudioQueue {
-                    // Asset should be created but not playing
-                    let playOnceAssets = self.plugin.playOnceAssets
-                    XCTAssertTrue(playOnceAssets.count > 0, "Should have created a playOnce asset")
-
-                    if let assetId = playOnceAssets.first,
-                       let asset = self.plugin.audioList[assetId] as? AudioAsset {
-                        // Verify asset exists but is not automatically playing
-                        XCTAssertFalse(asset.channels.isEmpty, "Asset should have channels")
-
-                        // Verify player is not playing when autoPlay is false
-                        if let player = asset.channels.first {
-                            XCTAssertFalse(player.isPlaying, "Player should not be playing when autoPlay is false")
-                        }
-                    }
-
-                    expectation.fulfill()
-                }
-            }
-        }
-
-        wait(for: [expectation], timeout: 3.0)
-    }
-
-    func testPlayOnceCleanupAfterCompletion() {
-        let expectation = XCTestExpectation(description: "PlayOnce cleanup after completion")
-
-        let call = makeCall(callbackId: "test", options: [
-            "assetPath": tempFileURL.path,
-            "volume": 1.0,
-            "isUrl": true,
-            "autoPlay": true
-        ], onErrorMessage: "playOnce cleanup call")
-
-        plugin.playOnce(call)
-
-        plugin.executeOnAudioQueue {
-
-            // Get the asset ID
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                self.plugin.executeOnAudioQueue {
-                    guard let assetId = self.plugin.playOnceAssets.first else {
-                        XCTFail("No playOnce asset was created")
-                        expectation.fulfill()
-                        return
-                    }
-
-                    // Verify asset exists
-                    XCTAssertNotNil(self.plugin.audioList[assetId], "Asset should exist")
-
-                    // Simulate completion
-                    if let asset = self.plugin.audioList[assetId] as? AudioAsset {
-                        asset.onComplete?()
-                    }
-
-                    // Wait for cleanup
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                        self.plugin.executeOnAudioQueue {
-                            // Verify cleanup occurred
-                            XCTAssertNil(self.plugin.audioList[assetId], "Asset should be removed after cleanup")
-                            XCTAssertFalse(self.plugin.playOnceAssets.contains(assetId), "AssetId should be removed from playOnceAssets")
-
-                            expectation.fulfill()
-                        }
-                    }
-                }
-            }
-        }
-
-        wait(for: [expectation], timeout: 5.0)
-    }
-
-    func testPlayOnceWithDeleteAfterPlay() {
-        let expectation = XCTestExpectation(description: "PlayOnce with file deletion")
-
-        // Create a temporary file that can be deleted
-        let deletableFilePath = NSTemporaryDirectory().appending("deletableAudio.wav")
-        let deletableURL = URL(fileURLWithPath: deletableFilePath)
-
-        // Copy test file to deletable location
-        do {
-            // Remove existing file if present
-            if FileManager.default.fileExists(atPath: deletableFilePath) {
-                try FileManager.default.removeItem(at: deletableURL)
-            }
-            try FileManager.default.copyItem(at: tempFileURL, to: deletableURL)
-        } catch {
-            XCTFail("Failed to set up deletable file: \(error)")
-            expectation.fulfill()
-            return
-        }
-
-        let call = makeCall(callbackId: "test", options: [
-            "assetPath": deletableURL.absoluteString,
-            "volume": 1.0,
-            "isUrl": true,
-            "autoPlay": true,
-            "deleteAfterPlay": true
-        ], onErrorMessage: "playOnce delete-after-play call")
-
-        plugin.playOnce(call)
-
-        plugin.executeOnAudioQueue {
-
-            // Wait for asset creation
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                self.plugin.executeOnAudioQueue {
-                    guard let assetId = self.plugin.playOnceAssets.first else {
-                        XCTFail("No playOnce asset was created")
-                        expectation.fulfill()
-                        return
-                    }
-
-                    // Verify file exists before completion
-                    XCTAssertTrue(FileManager.default.fileExists(atPath: deletableFilePath), "File should exist before cleanup")
-
-                    // Simulate completion
-                    if let asset = self.plugin.audioList[assetId] as? AudioAsset {
-                        asset.onComplete?()
-                    }
-
-                    // Wait for cleanup and deletion
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                        // File should be deleted after cleanup
-                        let fileExists = FileManager.default.fileExists(atPath: deletableFilePath)
-                        XCTAssertFalse(fileExists, "File should be deleted after playOnce completion")
-
-                        expectation.fulfill()
-                    }
-                }
-            }
-        }
-
-        wait(for: [expectation], timeout: 5.0)
-    }
-
 }
 
 extension PluginTests {
 
-    func testPlayOnceWithNotificationMetadata() {
-        let expectation = XCTestExpectation(description: "PlayOnce with notification metadata")
-
-        let call = makeCall(callbackId: "test", options: [
-            "assetPath": tempFileURL.path,
-            "volume": 1.0,
-            "isUrl": true,
-            "autoPlay": false,
-            "notificationMetadata": [
-                "title": "Test Song",
-                "artist": "Test Artist",
-                "album": "Test Album",
-                "artworkUrl": "https://example.com/artwork.jpg"
-            ]
-        ], onErrorMessage: "playOnce metadata call")
-
-        plugin.playOnce(call)
-
-        plugin.executeOnAudioQueue {
-
-            // Wait for async operations
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                self.plugin.executeOnAudioQueue {
-                    guard let assetId = self.plugin.playOnceAssets.first else {
-                        XCTFail("No playOnce asset was created")
-                        expectation.fulfill()
-                        return
-                    }
-
-                    // Verify notification metadata was stored
-                    if let metadata = self.plugin.notificationMetadataMap[assetId] {
-                        XCTAssertEqual(metadata["title"], "Test Song", "Title should be stored")
-                        XCTAssertEqual(metadata["artist"], "Test Artist", "Artist should be stored")
-                        XCTAssertEqual(metadata["album"], "Test Album", "Album should be stored")
-                        XCTAssertEqual(metadata["artworkUrl"], "https://example.com/artwork.jpg", "Artwork URL should be stored")
-                    } else {
-                        XCTFail("Notification metadata should be stored")
-                    }
-
-                    expectation.fulfill()
-                }
-            }
+    func testPlayOnceWithAutoPlay() throws {
+        let assetId = try playOnce(options: ["autoPlay": true])
+        let asset = try XCTUnwrap(plugin.readOnAudioQueue { plugin.audioList[assetId] as? AudioAsset })
+        plugin.readOnAudioQueue {
+            XCTAssertTrue(assetId.hasPrefix("playOnce_"))
+            XCTAssertTrue(plugin.playOnceAssets.contains(assetId))
+            XCTAssertEqual(asset.channels.count, 1)
+            XCTAssertTrue(asset.isPlaying())
         }
-
-        wait(for: [expectation], timeout: 3.0)
     }
 
-    func testPlayOnceErrorHandlingAndCleanup() {
-        let expectation = XCTestExpectation(description: "PlayOnce error handling and cleanup")
-
-        // Use an invalid file path to trigger error
-        let call = makeCall(callbackId: "test", options: [
-            "assetPath": "/invalid/path/to/nonexistent.wav",
-            "volume": 1.0,
-            "isUrl": true,
-            "autoPlay": true
-        ], onErrorMessage: "playOnce error handling call")
-
-        plugin.playOnce(call)
-
-        plugin.executeOnAudioQueue {
-            // Capture any assetId that might have been created
-            let initialAssetIds = self.plugin.playOnceAssets
-
-            // Wait for error handling
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                self.plugin.executeOnAudioQueue {
-                    // Verify cleanup occurred even on failure
-                    // Any asset created should be cleaned up from audioList
-                    for assetId in initialAssetIds {
-                        XCTAssertNil(self.plugin.audioList[assetId], "Failed asset should be cleaned up from audioList")
-                    }
-
-                    // And no dangling playOnce IDs should remain
-                    XCTAssertTrue(self.plugin.playOnceAssets.isEmpty, "playOnce assets should be cleaned up on error")
-
-                    expectation.fulfill()
-                }
-            }
+    func testPlayOnceWithoutAutoPlay() throws {
+        let assetId = try playOnce(options: ["volume": 0.8])
+        let asset = try XCTUnwrap(plugin.readOnAudioQueue { plugin.audioList[assetId] as? AudioAsset })
+        plugin.readOnAudioQueue {
+            XCTAssertTrue(plugin.playOnceAssets.contains(assetId))
+            XCTAssertEqual(asset.channels.count, 1)
+            XCTAssertEqual(asset.initialVolume, 0.8)
+            XCTAssertFalse(asset.isPlaying())
         }
-
-        wait(for: [expectation], timeout: 3.0)
     }
 
-    func testPlayOnceReturnsUniqueAssetId() {
-        let expectation = XCTestExpectation(description: "PlayOnce returns unique asset ID")
+    func testPlayOnceCleanupAfterCompletion() throws {
+        let assetId = try playOnce(options: ["notificationMetadata": ["title": "Test Song"]])
+        try finishPlayback(assetId: assetId)
 
-        var firstAssetId: String?
-        var secondAssetId: String?
+        plugin.readOnAudioQueue {
+            XCTAssertNil(plugin.audioList[assetId])
+            XCTAssertFalse(plugin.playOnceAssets.contains(assetId))
+            XCTAssertNil(plugin.notificationMetadataMap[assetId])
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tempFileURL.path))
+    }
 
-        let call1 = makeCall(callbackId: "test1", options: [
-            "assetPath": tempFileURL.path,
-            "volume": 1.0,
-            "isUrl": true,
-            "autoPlay": false
-        ], onErrorMessage: "playOnce unique call1")
-        _ = firstAssetId
+    func testPlayOnceWithDeleteAfterPlay() throws {
+        let deletableURL = fixtureDirectory.appendingPathComponent("deletable.wav")
+        try FileManager.default.copyItem(at: tempFileURL, to: deletableURL)
+        let assetId = try playOnce(options: [
+            "assetPath": deletableURL.absoluteString,
+            "autoPlay": true,
+            "deleteAfterPlay": true
+        ])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: deletableURL.path))
+        try finishPlayback(assetId: assetId)
 
-        plugin.playOnce(call1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: deletableURL.path))
+        plugin.readOnAudioQueue {
+            XCTAssertNil(plugin.audioList[assetId])
+            XCTAssertFalse(plugin.playOnceAssets.contains(assetId))
+        }
+    }
 
-        // Create second playOnce
-        let call2 = makeCall(callbackId: "test2", options: [
-            "assetPath": tempFileURL.path,
-            "volume": 1.0,
-            "isUrl": true,
-            "autoPlay": false
-        ], onErrorMessage: "playOnce unique call2")
-        _ = secondAssetId
+    func testPlayOnceWithNotificationMetadata() throws {
+        let metadata = [
+            "title": "Test Song",
+            "artist": "Test Artist",
+            "album": "Test Album",
+            "artworkUrl": "https://example.com/artwork.jpg"
+        ]
+        let assetId = try playOnce(options: ["notificationMetadata": metadata])
+        plugin.readOnAudioQueue {
+            XCTAssertEqual(plugin.notificationMetadataMap[assetId], metadata)
+        }
+    }
 
-        plugin.playOnce(call2)
-
-        // Wait for both to complete
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            self.plugin.executeOnAudioQueue {
-                // Verify we got two distinct asset IDs from the public API
-                XCTAssertNotNil(firstAssetId, "First asset ID should exist")
-                XCTAssertNotNil(secondAssetId, "Second asset ID should exist")
-                XCTAssertNotEqual(firstAssetId, secondAssetId, "Asset IDs should be unique")
-
-                // Verify both have "playOnce_" prefix
-                XCTAssertTrue(firstAssetId?.hasPrefix("playOnce_") ?? false, "First asset ID should have playOnce prefix")
-                XCTAssertTrue(secondAssetId?.hasPrefix("playOnce_") ?? false, "Second asset ID should have playOnce prefix")
-
-                // Cross-check that both are present in playOnceAssets as internal consistency check
-                if let id1 = firstAssetId, let id2 = secondAssetId {
-                    XCTAssertTrue(self.plugin.playOnceAssets.contains(id1), "First assetId should be tracked internally")
-                    XCTAssertTrue(self.plugin.playOnceAssets.contains(id2), "Second assetId should be tracked internally")
-                    XCTAssertEqual(self.plugin.playOnceAssets.count, 2, "Should have two playOnce assets tracked")
-                }
-
-                expectation.fulfill()
-            }
+    func testPlayOnceErrorHandlingAndCleanup() throws {
+        let missingURL = fixtureDirectory.appendingPathComponent("missing.wav")
+        XCTAssertThrowsError(try playOnce(options: [
+            "assetPath": missingURL.absoluteString,
+            "notificationMetadata": ["title": "Failed asset"]
+        ])) { error in
+            XCTAssertTrue(error.localizedDescription.contains("missing.wav"))
         }
 
-        wait(for: [expectation], timeout: 5.0)
+        plugin.readOnAudioQueue {
+            XCTAssertTrue(plugin.audioList.isEmpty)
+            XCTAssertTrue(plugin.playOnceAssets.isEmpty)
+            XCTAssertTrue(plugin.notificationMetadataMap.isEmpty)
+        }
+    }
+
+    func testPlayOnceReturnsUniqueAssetId() throws {
+        let first = try playOnce()
+        let second = try playOnce()
+
+        XCTAssertNotEqual(first, second)
+        XCTAssertTrue(first.hasPrefix("playOnce_"))
+        XCTAssertTrue(second.hasPrefix("playOnce_"))
+        plugin.readOnAudioQueue {
+            XCTAssertEqual(plugin.playOnceAssets, Set([first, second]))
+            XCTAssertNotNil(plugin.audioList[first])
+            XCTAssertNotNil(plugin.audioList[second])
+        }
     }
 }
-// swiftlint:enable file_length
