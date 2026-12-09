@@ -2,6 +2,19 @@
 
 Play sound effects, music and streams with native audio engines in your Capacitor app: low latency playback, background audio, lock screen controls and HLS streams on iOS and Android.
 
+## Fork version: upstream 8.6.2
+
+This fork is based on [upstream version 8.6.2](https://github.com/Cap-go/capacitor-native-audio/releases/tag/8.6.2) and targets **Capacitor 8**. The JavaScript package is **ESM only** (`import` / `export`).
+
+The `deploy` branch includes upstream 8.6.2 together with the fork's Android ANR, concurrent asset tracking and file descriptor fixes, the iOS local file cleanup fix, and the Bun `prepare` hook for Git installations.
+
+Install this fork from the `deploy` branch:
+
+```bash
+bun add 'git+https://github.com/spaghetti-interactive/capacitor-native-audio.git#deploy'
+bunx cap sync
+```
+
 <a href="https://capgo.app/?ref=plugin_native_audio"><img src="https://capgo.app/readme-banner.svg?repo=Cap-go/capacitor-native-audio" alt="Capgo - Build Capacitor apps with AI, ship updates instantly" /></a>
 
 <div align="center">
@@ -75,7 +88,7 @@ Full reference: [capgo.app/docs/plugins/native-audio/](https://capgo.app/docs/pl
   <a href="https://www.npmjs.com/package/@capgo/capacitor-native-audio"><img src="https://img.shields.io/npm/l/@capgo/capacitor-native-audio?style=flat-square" alt="NPM license badge" /></a>
 <br>
   <a href="https://www.npmjs.com/package/@capgo/capacitor-native-audio"><img src="https://img.shields.io/npm/dw/@capgo/capacitor-native-audio?style=flat-square" alt="NPM weekly downloads badge" /></a>
-  <a href="https://www.npmjs.com/package/@capgo/capacitor-native-audio"><img src="https://img.shields.io/npm/v/@capgo/capacitor-native-audio?style=flat-square" alt="NPM version badge" /></a>
+  <a href="https://github.com/Cap-go/capacitor-native-audio/releases/tag/8.6.2"><img src="https://img.shields.io/badge/upstream-8.6.2-blue?style=flat-square" alt="Upstream base version 8.6.2" /></a>
 <!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
 <a href="#contributors-"><img src="https://img.shields.io/badge/all%20contributors-6-orange?style=flat-square" alt="All contributors badge" /></a>
 <!-- ALL-CONTRIBUTORS-BADGE:END -->
@@ -163,18 +176,18 @@ Then use the following prompt:
 Use the `capacitor-plugins` skill from `cap-go/capacitor-skills` to install the `@capgo/capacitor-native-audio` plugin in my project.
 ```
 
-If you prefer Manual Setup, install the plugin by running the following commands and follow the platform-specific instructions below:
+For this fork, use the Git installation above. To install the upstream Capacitor 8 package instead, pin version 8.6.2 and follow the platform-specific instructions below:
 
 To use npm
 
 ```bash
-npm install @capgo/capacitor-native-audio
+npm install @capgo/capacitor-native-audio@8.6.2
 ```
 
 To use yarn
 
 ```bash
-yarn add @capgo/capacitor-native-audio
+yarn add @capgo/capacitor-native-audio@8.6.2
 ```
 
 Sync native files
